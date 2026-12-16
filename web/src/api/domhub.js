@@ -106,3 +106,13 @@ export const createCertDeploy = (certId, data) => http.post(`/certs-issued/${cer
 export const updateCertDeploy = (id, data) => http.put(`/certs/deploys/${id}`, data)
 export const deleteCertDeploy = (id) => http.delete(`/certs/deploys/${id}`)
 export const runCertDeploy = (id) => http.post(`/certs/deploys/${id}/run`)
+
+// SSH 主机管理（证书机器部署）
+export const listMachines = () => http.get('/machines')
+export const createMachine = (data) => http.post('/machines', data)
+export const updateMachine = (id, data) => http.put(`/machines/${id}`, data)
+export const deleteMachine = (id) => http.delete(`/machines/${id}`)
+export const testMachine = (id) => http.post(`/machines/${id}/test`)
+export const listMachineTargets = (id) => http.get(`/machines/${id}/targets`)
+export const deployMachineAll = (id) => http.post(`/machines/${id}/deploy-all`)
+export const listDeployLogs = (params) => http.get('/deploy-logs', { params })

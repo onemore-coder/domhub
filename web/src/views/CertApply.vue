@@ -216,13 +216,27 @@
           </template>
 
           <template v-else-if="deployForm.type === 'ssh_host'">
-            <el-form-item label="主机" required>
-              <el-input v-model="deployForm.config.host" placeholder="IP 或主机名" style="width: 65%" />
-              <el-input-number v-model="deployForm.config.port" :min="1" :max="65535" placeholder="22" controls-position="right" style="width: 30%; margin-left: 5%" />
-            </el-form-item>
-            <el-form-item label="用户名" required>
-              <el-input v-model="deployForm.config.user" placeholder="root" />
-            </el-form-item>
+            <template v-if="deployForm.machine_id || !deployForm.id">
+              <!-- 新式：引用主机资源 -->
+              <el-form-item label="选择主机" required>
+                <el-select v-model="deployForm.machine_id" style="width: 100%"
+                  placeholder="选择主机（在「主机管理」页维护连接信息）">
+                  <el-option v-for="m in machines" :key="m.id" :value="m.id"
+                    :label="`${m.name}（${m.user}@${m.host}:${m.port || 22}）`" />
+                </el-select>
+                <div class="form-hint">主机尚未维护？到左侧「主机管理」页先添加</div>
+              </el-form-item>
+            </template>
+            <template v-else>
+              <!-- 旧式内联（兼容历史目标） -->
+              <el-form-item label="主机" required>
+                <el-input v-model="deployForm.config.host" placeholder="IP 或主机名" style="width: 65%" />
+                <el-input-number v-model="deployForm.config.port" :min="1" :max="65535" placeholder="22" controls-position="right" style="width: 30%; margin-left: 5%" />
+              </el-form-item>
+              <el-form-item label="用户名" required>
+                <el-input v-model="deployForm.config.user" placeholder="root" />
+              </el-form-item>
+            </template>
             <el-form-item label="证书路径" required>
               <el-input v-model="deployForm.config.cert_path" placeholder="/etc/nginx/ssl/example.com.fullchain.pem" />
             </el-form-item>
@@ -232,14 +246,16 @@
             <el-form-item label="reload 命令">
               <el-input v-model="deployForm.config.reload_cmd" placeholder="nginx -s reload（留空则只写文件）" />
             </el-form-item>
-            <el-form-item label="登录密码">
-              <el-input v-model="deployForm.secret.password" type="password" show-password
-                :placeholder="deployForm.id ? '留空沿用原密码' : '密码 / 私钥至少填一项'" />
-            </el-form-item>
-            <el-form-item label="SSH 私钥">
-              <el-input v-model="deployForm.secret.private_key" type="textarea" :rows="3"
-                :placeholder="deployForm.id ? '留空沿用原私钥' : '-----BEGIN OPENSSH PRIVATE KEY-----'" />
-            </el-form-item>
+            <template v-if="!deployForm.machine_id && deployForm.id">
+              <el-form-item label="登录密码">
+                <el-input v-model="deployForm.secret.password" type="password" show-password
+                  :placeholder="deployForm.id ? '留空沿用原密码' : '密码 / 私钥至少填一项'" />
+              </el-form-item>
+              <el-form-item label="SSH 私钥">
+                <el-input v-model="deployForm.secret.private_key" type="textarea" :rows="3"
+                  :placeholder="deployForm.id ? '留空沿用原私钥' : '-----BEGIN OPENSSH PRIVATE KEY-----'" />
+              </el-form-item>
+            </template>
           </template>
         </el-form>
         <template #footer>
@@ -259,6 +275,7 @@ import {
   listAccounts, listCertCAs, listIssuedCerts, applyCert, getIssuedCert, renewIssuedCert,
   setIssuedCertAutoRenew, deleteIssuedCert,
   listCertDeploys, createCertDeploy, updateCertDeploy, deleteCertDeploy, runCertDeploy,
+  listMachines,
 } from '../api/domhub'
 
 const accounts = ref([])
@@ -425,10 +442,11 @@ const deployFormVisible = ref(false)
 const deploySaving = ref(false)
 
 const emptyDeployForm = () => ({
-  id: 0, type: 'aliyun_cdn', name: '', account_id: null,
+  id: 0, type: 'aliyun_cdn', name: '', account_id: null, machine_id: null,
   config: {}, secret: {},
 })
 const deployForm = ref(emptyDeployForm())
+const machines = ref([])
 
 const cdnAccounts = computed(() =>
   accounts.value.filter((a) => ['aliyun', 'tencent'].includes(a.provider)),
@@ -441,7 +459,10 @@ const deployTypeLabel = (t) => ({
 const deployTarget = (row) => {
   try {
     const cfg = typeof row.config === 'string' ? JSON.parse(row.config) : row.config || {}
-    if (row.type === 'ssh_host') return `${cfg.user}@${cfg.host}:${cfg.port || 22}`
+    if (row.type === 'ssh_host') {
+      if (row.machine_id) return `${row.machine_name || '主机#' + row.machine_id} · ${cfg.cert_path || ''}`
+      return `${cfg.user}@${cfg.host}:${cfg.port || 22}`
+    }
     return cfg.domain || '—'
   } catch { return '—' }
 }
@@ -449,6 +470,10 @@ const deployTarget = (row) => {
 async function openDeploys(row) {
   deployCert.value = row
   deployDrawer.value = true
+  try {
+    const res = await listMachines()
+    machines.value = res.data || []
+  } catch { /* 拦截器已提示 */ }
   await loadDeploys()
 }
 
@@ -466,6 +491,7 @@ function openDeployForm(row) {
     deployForm.value = {
       id: row.id, type: row.type, name: row.name || '',
       account_id: row.account_id || null,
+      machine_id: row.machine_id || null,
       config: { ...cfg }, secret: {},
     }
   } else {
@@ -481,16 +507,25 @@ async function saveDeploy() {
     if (!f.account_id) return ElMessage.warning('请选择云账号')
     if (!f.config.domain?.trim()) return ElMessage.warning('请填写 CDN 域名')
   } else if (f.type === 'ssh_host') {
-    if (!f.config.host?.trim() || !f.config.user?.trim()
-      || !f.config.cert_path?.trim() || !f.config.key_path?.trim()) {
-      return ElMessage.warning('主机/用户名/证书路径/私钥路径均为必填')
+    if (!f.machine_id && f.id) {
+      // 旧式内联目标编辑：保留原校验
+      if (!f.config.host?.trim() || !f.config.user?.trim()) {
+        return ElMessage.warning('主机/用户名为必填')
+      }
+    }
+    if (!f.machine_id && !f.id && !f.config.host?.trim()) {
+      return ElMessage.warning('请选择主机')
+    }
+    if (!f.config.cert_path?.trim() || !f.config.key_path?.trim()) {
+      return ElMessage.warning('证书路径/私钥路径均为必填')
     }
   }
   deploySaving.value = true
   try {
     const payload = {
       cert_id: deployCert.value.id, type: f.type, name: f.name.trim(),
-      account_id: f.account_id || 0, config: f.config, secret: f.secret,
+      account_id: f.account_id || 0, machine_id: f.machine_id || 0,
+      config: f.config, secret: f.secret,
     }
     if (f.id) await updateCertDeploy(f.id, payload)
     else await createCertDeploy(deployCert.value.id, payload)

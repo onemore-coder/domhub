@@ -38,6 +38,7 @@ type deployReq struct {
 	Type      string         `json:"type"`
 	Name      string         `json:"name"`
 	AccountID uint           `json:"account_id"`
+	MachineID uint           `json:"machine_id"`
 	Config    map[string]any `json:"config"`
 	Secret    map[string]any `json:"secret"`
 }
@@ -61,7 +62,7 @@ func (h *DeployHandler) Save(c *gin.Context) {
 			certID = pathID // 创建：路径是证书 ID
 		}
 	}
-	d, err := h.svc.SaveTarget(targetID, certID, req.Type, req.Name, req.AccountID, req.Config, req.Secret)
+	d, err := h.svc.SaveTarget(targetID, certID, req.Type, req.Name, req.AccountID, req.MachineID, req.Config, req.Secret)
 	if err != nil {
 		c.JSON(400, gin.H{"code": 400, "message": err.Error()})
 		return

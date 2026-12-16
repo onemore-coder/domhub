@@ -75,9 +75,14 @@ func NewRouter(db *gorm.DB, cfg *config.Config, staticFS fs.FS, scheduleApplier 
 		repo.NewAcmeAccountRepo(db), repo.NewIssuedCertRepo(db),
 		repo.NewZoneRepo(db), dnsSvc, accountRepo, cipher)
 	// 证书部署（三期）：签发/续期成功后自动下发到 CDN / SSH 主机
+	deployLogsRepo := repo.NewDeployLogRepo(db)
+	machineRepo := repo.NewMachineRepo(db)
 	deploySvc := service.NewCertDeployService(
 		repo.NewCertDeployRepo(db), repo.NewIssuedCertRepo(db),
-		accountRepo, auditRepo, cipher, alertRepo)
+		accountRepo, machineRepo, deployLogsRepo, auditRepo, cipher, alertRepo)
+	machineSvc := service.NewMachineService(
+		machineRepo, repo.NewCertDeployRepo(db), repo.NewIssuedCertRepo(db),
+		deployLogsRepo, auditRepo, cipher, deploySvc)
 	acmeSvc.OnIssued = func(certID uint) { go deploySvc.RunForCert(certID) }
 	if scheduleApplier != nil {
 		settingsSvc.SetScheduler(scheduleApplier) // 设置页保存任务计划后热生效
@@ -97,6 +102,7 @@ func NewRouter(db *gorm.DB, cfg *config.Config, staticFS fs.FS, scheduleApplier 
 	acmeH := handler.NewAcmeHandler(acmeSvc)
 	templateH := handler.NewTemplateHandler(repo.NewRecordTemplateRepo(db), dnsSvc, zoneSvc)
 	deployH := handler.NewDeployHandler(deploySvc)
+	machineH := handler.NewMachineHandler(machineSvc)
 
 	adminOnly := middleware.RequireRole(model.RoleAdmin)
 	writeAccess := middleware.RequireRole(model.RoleAdmin, model.RoleOperator)
@@ -195,6 +201,16 @@ func NewRouter(db *gorm.DB, cfg *config.Config, staticFS fs.FS, scheduleApplier 
 		protected.PUT("/certs/deploys/:id", writeAccess, deployH.Save)
 		protected.DELETE("/certs/deploys/:id", writeAccess, deployH.Delete)
 		protected.POST("/certs/deploys/:id/run", writeAccess, deployH.Run)
+
+		// SSH 主机管理（证书机器部署）
+		protected.GET("/machines", machineH.List)
+		protected.POST("/machines", writeAccess, machineH.Save)
+		protected.PUT("/machines/:id", writeAccess, machineH.Save)
+		protected.DELETE("/machines/:id", writeAccess, machineH.Delete)
+		protected.POST("/machines/:id/test", writeAccess, machineH.Test)
+		protected.GET("/machines/:id/targets", machineH.Targets)
+		protected.POST("/machines/:id/deploy-all", writeAccess, machineH.DeployAll)
+		protected.GET("/deploy-logs", machineH.Logs)
 
 		// M2：DNS 解析管理（写权限在 service 层按 Zone 授权判定）
 		// zones/records 走本地镜像（秒开），sync 回源厂商 API；记录操作仍实时

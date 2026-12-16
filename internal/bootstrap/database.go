@@ -70,6 +70,8 @@ func InitDB(cfg *config.Config) *gorm.DB {
 		&model.IssuedCert{},
 		&model.RecordTemplate{},
 		&model.CertDeploy{},
+		&model.Machine{},
+		&model.DeployLog{},
 	); err != nil {
 		panic("数据库迁移失败: " + err.Error())
 	}

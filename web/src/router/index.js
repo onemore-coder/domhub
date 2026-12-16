@@ -70,6 +70,12 @@ const routes = [
         meta: { title: '证书申请' },
       },
       {
+        path: 'machines',
+        name: 'Machines',
+        component: () => import('../views/Machines.vue'),
+        meta: { title: '主机管理' },
+      },
+      {
         path: 'tokens',
         name: 'Tokens',
         component: () => import('../views/Tokens.vue'),

@@ -31,6 +31,7 @@
         </template>
         <el-menu-item index="/certs">证书监控</el-menu-item>
         <el-menu-item index="/certs/apply">证书申请</el-menu-item>
+        <el-menu-item index="/machines">主机管理</el-menu-item>
       </el-sub-menu>
       <el-menu-item index="/accounts">
         <el-icon><Cloudy /></el-icon>

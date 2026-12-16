@@ -29,6 +29,8 @@ type CertDeployService struct {
 	deploys  *repo.CertDeployRepo
 	issued   *repo.IssuedCertRepo
 	accounts *repo.CloudAccountRepo
+	machines *repo.MachineRepo
+	logs     *repo.DeployLogRepo
 	audit    *repo.AuditRepo
 	cipher   *cryptox.Cipher
 	rules    *repo.AlertRepo // 部署失败通知
@@ -38,12 +40,15 @@ func NewCertDeployService(
 	deploys *repo.CertDeployRepo,
 	issued *repo.IssuedCertRepo,
 	accounts *repo.CloudAccountRepo,
+	machines *repo.MachineRepo,
+	logs *repo.DeployLogRepo,
 	audit *repo.AuditRepo,
 	cipher *cryptox.Cipher,
 	rules *repo.AlertRepo,
 ) *CertDeployService {
 	return &CertDeployService{
 		deploys: deploys, issued: issued, accounts: accounts,
+		machines: machines, logs: logs,
 		audit: audit, cipher: cipher, rules: rules,
 	}
 }
@@ -70,13 +75,37 @@ type sshSecret struct {
 
 // ---- CRUD ----
 
-// List 列出某证书的全部部署目标。
+// List 列出某证书的全部部署目标（SSH 目标附主机名）。
 func (s *CertDeployService) List(certID uint) ([]model.CertDeploy, error) {
-	return s.deploys.ListByCert(certID)
+	list, err := s.deploys.ListByCert(certID)
+	if err != nil {
+		return nil, err
+	}
+	s.fillMachineNames(list)
+	return list, nil
+}
+
+// fillMachineNames 回填 machine_name 展示字段（非持久化）。
+func (s *CertDeployService) fillMachineNames(list []model.CertDeploy) {
+	cache := map[uint]string{}
+	for i := range list {
+		if list[i].MachineID == 0 {
+			continue
+		}
+		name, ok := cache[list[i].MachineID]
+		if !ok {
+			if m, err := s.machines.FindByID(list[i].MachineID); err == nil {
+				name = m.Name
+			}
+			cache[list[i].MachineID] = name
+		}
+		list[i].MachineName = name
+	}
 }
 
 // SaveTarget 创建/更新部署目标（id>0 为更新，certID 可由已有记录回填）。
-func (s *CertDeployService) SaveTarget(id, certID uint, typ, name string, accountID uint, config map[string]any, secret map[string]any) (*model.CertDeploy, error) {
+// SSH 类型：machineID > 0 为新式（引用主机资源），否则按旧式内联配置校验（兼容）。
+func (s *CertDeployService) SaveTarget(id, certID uint, typ, name string, accountID, machineID uint, config map[string]any, secret map[string]any) (*model.CertDeploy, error) {
 	if id > 0 {
 		prev, err := s.deploys.FindByID(id)
 		if err != nil {
@@ -104,8 +133,19 @@ func (s *CertDeployService) SaveTarget(id, certID uint, typ, name string, accoun
 		if err := remap(config, &cfg); err != nil {
 			return nil, fmt.Errorf("SSH 配置格式错误")
 		}
-		if cfg.Host == "" || cfg.User == "" || cfg.CertPath == "" || cfg.KeyPath == "" {
-			return nil, fmt.Errorf("SSH 主机/用户/证书路径/私钥路径均为必填")
+		if cfg.CertPath == "" || cfg.KeyPath == "" {
+			return nil, fmt.Errorf("证书路径/私钥路径均为必填")
+		}
+		if machineID > 0 {
+			// 新式：引用主机资源，连接信息在主机上维护
+			if _, err := s.machines.FindByID(machineID); err != nil {
+				return nil, fmt.Errorf("所选主机不存在")
+			}
+		} else {
+			// 旧式：内联连接信息（兼容已有目标）
+			if cfg.Host == "" || cfg.User == "" {
+				return nil, fmt.Errorf("请选择主机，或填写主机地址与登录用户")
+			}
 		}
 	default:
 		return nil, fmt.Errorf("不支持的部署类型: %s", typ)
@@ -117,7 +157,7 @@ func (s *CertDeployService) SaveTarget(id, certID uint, typ, name string, accoun
 	}
 	d := &model.CertDeploy{
 		ID: id, CertID: certID, Type: typ, Name: name,
-		AccountID: accountID, Config: string(cfgJSON),
+		AccountID: accountID, MachineID: machineID, Config: string(cfgJSON),
 	}
 	if id > 0 {
 		prev, err := s.deploys.FindByID(id)
@@ -131,10 +171,10 @@ func (s *CertDeployService) SaveTarget(id, certID uint, typ, name string, accoun
 			return nil, fmt.Errorf("部署目标与证书不匹配")
 		}
 		d = prev
-		d.Type, d.Name, d.AccountID, d.Config = typ, name, accountID, string(cfgJSON)
+		d.Type, d.Name, d.AccountID, d.MachineID, d.Config = typ, name, accountID, machineID, string(cfgJSON)
 	}
-	// SSH 敏感字段：仅当本次传了才覆盖（编辑时留空表示沿用旧值）
-	if typ == model.DeploySSHHost {
+	// SSH 敏感字段：仅旧式内联凭证存目标上；新式凭证在主机上，不在这里处理
+	if typ == model.DeploySSHHost && machineID == 0 {
 		var sec sshSecret
 		if secJSON, err := json.Marshal(secret); err == nil {
 			_ = json.Unmarshal(secJSON, &sec)
@@ -193,6 +233,7 @@ func (s *CertDeployService) RunForCert(certID uint) {
 }
 
 // execute 执行单个目标；成功返回 ""，失败返回错误信息。
+// 无论成败均落一条部署历史（deploy_logs）。
 func (s *CertDeployService) execute(d *model.CertDeploy) string {
 	now := time.Now()
 	errMsg := s.doExecute(d)
@@ -211,12 +252,33 @@ func (s *CertDeployService) execute(d *model.CertDeploy) string {
 	if err := s.deploys.Update(d); err != nil {
 		logger.L().Error("更新部署目标状态失败", zap.Uint("deploy_id", d.ID), zap.Error(err))
 	}
+	s.writeLog(d, errMsg)
 
 	if errMsg != "" {
 		logger.L().Error("证书部署失败", zap.Uint("deploy_id", d.ID), zap.String("error", errMsg))
 		s.notifyFailure(d, errMsg)
 	}
 	return errMsg
+}
+
+// writeLog 部署历史落库（失败不阻断业务）。
+func (s *CertDeployService) writeLog(d *model.CertDeploy, errMsg string) {
+	domain := ""
+	if c, err := s.issued.FindByID(d.CertID); err == nil {
+		domain = c.PrimaryDomain
+	}
+	msg := d.LastMessage
+	if len(msg) > 1000 {
+		msg = msg[:1000]
+	}
+	l := &model.DeployLog{
+		DeployID: d.ID, CertID: d.CertID, MachineID: d.MachineID,
+		Type: d.Type, Name: d.Name, CertDomain: domain,
+		Status: d.Status, Message: msg,
+	}
+	if err := s.logs.Create(l); err != nil {
+		logger.L().Error("写入部署历史失败", zap.Uint("deploy_id", d.ID), zap.Error(err))
+	}
 }
 
 func (s *CertDeployService) doExecute(d *model.CertDeploy) string {
@@ -272,49 +334,74 @@ func (s *CertDeployService) doExecute(d *model.CertDeploy) string {
 	return ""
 }
 
-// sshDeploy SSH 登录主机：写入证书/私钥 → 执行 reload 命令。
+// sshDeploy SSH 登录主机：写入证书/私钥（覆盖前备份 .bak）→ 执行 reload 命令。
+// machineID > 0 走主机资源（连接信息与凭证在 machines 表）；否则走旧式内联配置。
 func (s *CertDeployService) sshDeploy(d *model.CertDeploy, chainPEM, keyPEM string) error {
-	var cfg sshConfig
-	if err := json.Unmarshal([]byte(d.Config), &cfg); err != nil {
-		return fmt.Errorf("SSH 配置解析失败")
-	}
-	if d.SecretEnc == "" {
-		return fmt.Errorf("SSH 登录凭证未配置（密码或私钥）")
-	}
-	plain, err := s.cipher.Decrypt(d.SecretEnc)
-	if err != nil {
-		return fmt.Errorf("SSH 凭证解密失败: %w", err)
-	}
-	var sec sshSecret
-	if err := json.Unmarshal([]byte(plain), &sec); err != nil {
-		return fmt.Errorf("SSH 凭证格式错误")
+	var (
+		cfg  sshConfig
+		sec  sshSecret
+		stFP string
+	)
+	if d.MachineID > 0 {
+		m, err := s.machines.FindByID(d.MachineID)
+		if err != nil {
+			return fmt.Errorf("引用的主机不存在（可能已被删除）")
+		}
+		if err := remap([]byte(d.Config), &cfg); err != nil {
+			return fmt.Errorf("SSH 配置解析失败")
+		}
+		cfg.Host, cfg.Port, cfg.User = m.Host, m.Port, m.User
+		plain, err := s.cipher.Decrypt(m.SecretEnc)
+		if err != nil {
+			return fmt.Errorf("主机凭证解密失败: %w", err)
+		}
+		if err := json.Unmarshal([]byte(plain), &sec); err != nil {
+			return fmt.Errorf("主机凭证格式错误")
+		}
+		stFP = m.HostKeyFP
+	} else {
+		if err := json.Unmarshal([]byte(d.Config), &cfg); err != nil {
+			return fmt.Errorf("SSH 配置解析失败")
+		}
+		if d.SecretEnc == "" {
+			return fmt.Errorf("SSH 登录凭证未配置（密码或私钥）")
+		}
+		plain, err := s.cipher.Decrypt(d.SecretEnc)
+		if err != nil {
+			return fmt.Errorf("SSH 凭证解密失败: %w", err)
+		}
+		if err := json.Unmarshal([]byte(plain), &sec); err != nil {
+			return fmt.Errorf("SSH 凭证格式错误")
+		}
 	}
 	if cfg.Port <= 0 {
 		cfg.Port = 22
 	}
 
-	auths := make([]ssh.AuthMethod, 0, 2)
-	if sec.Password != "" {
-		auths = append(auths, ssh.Password(sec.Password))
+	auths, err := sshAuthMethods(sec)
+	if err != nil {
+		return err
 	}
-	if sec.PrivateKey != "" {
-		if signer, e := ssh.ParsePrivateKey([]byte(sec.PrivateKey)); e == nil {
-			auths = append(auths, ssh.PublicKeys(signer))
-		}
-	}
-	if len(auths) == 0 {
-		return fmt.Errorf("无可用的 SSH 认证方式")
-	}
-	client, err := ssh.Dial("tcp", fmt.Sprintf("%s:%d", cfg.Host, cfg.Port), &ssh.ClientConfig{
-		User:            cfg.User,
-		Auth:            auths,
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(), //nolint:gosec // 自管主机场景，指纹管理后续迭代
-		Timeout:         15 * time.Second,
-	})
+	client, fp, err := sshDialWithFingerprint(cfg.Host, cfg.Port, cfg.User, auths, stFP)
 	if err != nil {
 		return fmt.Errorf("SSH 连接失败: %w", err)
 	}
 	defer client.Close()
+
+	// 主机模式：固化首次连接的指纹
+	if d.MachineID > 0 && stFP == "" && fp != "" {
+		if m, e := s.machines.FindByID(d.MachineID); e == nil {
+			m.HostKeyFP = fp
+			_ = s.machines.Update(m)
+		}
+	}
+
+	// 覆盖前备份旧证书/私钥为 .bak（不存在则跳过），reload 失败可快速回滚
+	for _, p := range []string{cfg.CertPath, cfg.KeyPath} {
+		if _, err := sshRun(client, fmt.Sprintf("if [ -f %s ]; then cp %s %s.bak; fi", shellQuote(p), shellQuote(p), shellQuote(p))); err != nil {
+			logger.L().Warn("备份旧证书失败（继续部署）", zap.String("path", p), zap.Error(err))
+		}
+	}
 
 	if err := sshWriteFile(client, cfg.CertPath, chainPEM, "644"); err != nil {
 		return fmt.Errorf("写入证书失败: %w", err)
