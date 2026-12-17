@@ -80,11 +80,12 @@
             :placeholder="form.id ? '留空沿用原私钥' : '-----BEGIN OPENSSH PRIVATE KEY-----'" />
         </el-form-item>
         <div class="form-hint dialog-hint">
-          保存后建议点「测试」验证连通性；首次连接成功会固化服务器指纹，之后指纹变更将被拒绝（防中间人）。
+          首次连接测试成功会固化服务器指纹，之后指纹变更将被拒绝（防中间人）。
         </div>
       </el-form>
       <template #footer>
         <el-button @click="formVisible = false">取消</el-button>
+        <el-button :loading="testing" @click="saveAndTest">测试连接</el-button>
         <el-button type="primary" :loading="saving" @click="save">保存</el-button>
       </template>
     </el-dialog>
@@ -225,6 +226,34 @@ async function save() {
     await load()
   } catch { /* 拦截器已提示 */ } finally {
     saving.value = false
+  }
+}
+
+// 弹窗内测试：先自动保存（新主机需先落库拿到 ID），再发起 SSH 连接测试
+async function saveAndTest() {
+  const f = form.value
+  if (!f.name.trim() || !f.host.trim() || !f.user.trim()) {
+    return ElMessage.warning('名称/地址/用户名均为必填')
+  }
+  testing.value = true
+  try {
+    const payload = {
+      name: f.name.trim(), host: f.host.trim(), port: f.port || 22,
+      user: f.user.trim(), auth_type: f.auth_type, secret: f.secret,
+    }
+    let id = f.id
+    if (id) {
+      await updateMachine(id, payload)
+    } else {
+      const res = await createMachine(payload)
+      id = res.data?.id
+      f.id = id // 回填 ID，后续再点测试不会重复建
+    }
+    await testMachine(id)
+    ElMessage.success('SSH 连接成功，指纹已固化')
+    await load()
+  } catch { /* 拦截器已提示（含指纹变更警告） */ } finally {
+    testing.value = false
   }
 }
 
