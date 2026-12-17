@@ -103,7 +103,32 @@ type DomainFilter struct {
 
 // List 按条件查询 + 分页。
 func (r *DomainRepo) List(f DomainFilter) ([]model.Domain, int64, error) {
-	q := r.db.Model(&model.Domain{})
+	q := applyDomainFilter(r.db.Model(&model.Domain{}), f)
+	var total int64
+	if err := q.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	if f.Page <= 0 {
+		f.Page = 1
+	}
+	if f.PageSize <= 0 || f.PageSize > 200 {
+		f.PageSize = 20
+	}
+	var list []model.Domain
+	err := q.Order("expire_at IS NULL, expire_at ASC").Order("id DESC").
+		Offset((f.Page - 1) * f.PageSize).Limit(f.PageSize).Find(&list).Error
+	return list, total, err
+}
+
+// ListAll 不分页查询全部匹配行（展示层按域名聚合用）。
+func (r *DomainRepo) ListAll(f DomainFilter) ([]model.Domain, error) {
+	var list []model.Domain
+	err := applyDomainFilter(r.db.Model(&model.Domain{}), f).Find(&list).Error
+	return list, err
+}
+
+// applyDomainFilter 域名列表公共过滤条件（List / ListAll 共用）。
+func applyDomainFilter(q *gorm.DB, f DomainFilter) *gorm.DB {
 	if f.Keyword != "" {
 		like := "%" + f.Keyword + "%"
 		q = q.Where("name LIKE ? OR remark LIKE ?", like, like)
@@ -124,20 +149,7 @@ func (r *DomainRepo) List(f DomainFilter) ([]model.Domain, int64, error) {
 		deadline := time.Now().AddDate(0, 0, f.ExpiringDays)
 		q = q.Where("expire_at IS NOT NULL AND expire_at <= ?", deadline)
 	}
-	var total int64
-	if err := q.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	if f.Page <= 0 {
-		f.Page = 1
-	}
-	if f.PageSize <= 0 || f.PageSize > 200 {
-		f.PageSize = 20
-	}
-	var list []model.Domain
-	err := q.Order("expire_at IS NULL, expire_at ASC").Order("id DESC").
-		Offset((f.Page - 1) * f.PageSize).Limit(f.PageSize).Find(&list).Error
-	return list, total, err
+	return q
 }
 
 // Count 统计域名数。

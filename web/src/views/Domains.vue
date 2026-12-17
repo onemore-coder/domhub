@@ -21,6 +21,11 @@
           <el-button @click="load">查询</el-button>
         </div>
         <div class="actions">
+          <el-switch
+            v-model="showRaw" size="small"
+            active-text="原始记录" inactive-text="合并视图"
+            @change="load"
+          />
           <el-button @click="exportCsv">
             <el-icon><Download /></el-icon>&nbsp;导出 CSV
           </el-button>
@@ -38,16 +43,21 @@
             <span class="domain-name">{{ row.name }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="类型" width="100">
+        <el-table-column label="类型" width="110">
           <template #default="{ row }">
-            <el-tag size="small" :type="row.kind === 'domain' ? 'primary' : 'info'">
-              {{ row.kind === 'domain' ? '注册域名' : '托管Zone' }}
+            <el-tag
+              v-for="k in (row.kinds || [row.kind])" :key="k"
+              size="small" :type="k === 'domain' ? 'primary' : 'info'" class="kind-tag"
+            >
+              {{ k === 'domain' ? '注册域名' : '托管Zone' }}
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="厂商" width="100">
+        <el-table-column label="厂商" width="120">
           <template #default="{ row }">
-            <el-tag size="small" type="warning">{{ row.provider }}</el-tag>
+            <el-tag v-for="p in (row.providers || [row.provider])" :key="p" size="small" type="warning" class="kind-tag">
+              {{ providerLabel(p) || p }}
+            </el-tag>
           </template>
         </el-table-column>
         <el-table-column prop="registrar" label="注册商" width="130" />
@@ -80,11 +90,11 @@
                 </span>
               </el-tooltip>
             </template>
-            <el-tooltip v-else-if="zonesSynced && row.kind === 'domain'" placement="top"
+            <el-tooltip v-else-if="zonesSynced && hasKind(row, 'domain')" placement="top"
               content="该域名的解析未托管在任何已接入账号，如需管理请把解析迁移到已接入厂商或接入对应账号">
               <el-tag size="small" type="danger" class="owner-tag">未接管</el-tag>
             </el-tooltip>
-            <el-tooltip v-else-if="row.kind === 'domain'" placement="top"
+            <el-tooltip v-else-if="hasKind(row, 'domain')" placement="top"
               content="Zone 缓存尚未同步完成，暂无法判断解析归属；稍后自动刷新，或到 DNS 管理页手动刷新">
               <el-tag size="small" type="info" class="owner-tag">同步中</el-tag>
             </el-tooltip>
@@ -166,6 +176,10 @@ const filters = reactive({
   page_size: 20,
 })
 
+// 合并视图：同一域名来自注册商账号与 DNS 账号时合并一行；切「原始记录」排查同步问题
+const showRaw = ref(false)
+const hasKind = (row, k) => (row.kinds || [row.kind]).includes(k)
+
 // 导出 CSV（带当前筛选条件）：走 fetch + Bearer 头，浏览器原生跳转带不上 Authorization
 async function exportCsv() {
   const qs = new URLSearchParams()
@@ -173,6 +187,7 @@ async function exportCsv() {
   if (filters.provider) qs.set('provider', filters.provider)
   if (filters.kind) qs.set('kind', filters.kind)
   if (filters.expiring_days) qs.set('expiring_days', filters.expiring_days)
+  qs.set('merge', showRaw.value ? '0' : '1')
   try {
     const res = await fetch(`/api/v1/domains/export?${qs.toString()}`, {
       headers: { Authorization: `Bearer ${localStorage.getItem('domhub_token')}`, 'X-Api-Key': localStorage.getItem('domhub_token') },
@@ -208,7 +223,11 @@ function expireClass(t) {
 async function load() {
   loading.value = true
   try {
-    const res = await listDomains({ ...filters, expiring_days: filters.expiring_days || undefined })
+    const res = await listDomains({
+      ...filters,
+      expiring_days: filters.expiring_days || undefined,
+      merge: showRaw.value ? 0 : 1,
+    })
     domains.value = res.data.items
     total.value = res.data.total
     zoneOwners.value = res.data.zone_owners || {}
@@ -288,6 +307,9 @@ onMounted(load)
   margin-left: 6px;
 }
 .tag-item {
+  margin-right: 4px;
+}
+.kind-tag {
   margin-right: 4px;
 }
 .text-muted {

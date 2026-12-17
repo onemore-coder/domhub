@@ -3,6 +3,7 @@ package handler
 import (
 	"encoding/csv"
 	"fmt"
+	"strings"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -51,38 +52,78 @@ func fmtTimePtr(t *time.Time) string {
 }
 
 // Domains GET /api/v1/domains/export —— 域名清单 CSV（与列表页相同筛选条件，不分页）。
+// 默认按域名聚合（merge=1，与列表页一致）；merge=0 输出原始行。
 func (h *ExportHandler) Domains(c *gin.Context) {
 	expiring, _ := strconv.Atoi(c.Query("expiring_days"))
 	accountID, _ := strconv.ParseUint(c.Query("account_id"), 10, 64)
-	list, _, err := h.domains.List(repo.DomainFilter{
+	merge := c.DefaultQuery("merge", "1") != "0"
+	filter := repo.DomainFilter{
 		Keyword:        c.Query("keyword"),
 		Provider:       c.Query("provider"),
 		CloudAccountID: uint(accountID),
 		Kind:           c.Query("kind"),
 		Tag:            c.Query("tag"),
 		ExpiringDays:   expiring,
-		Page:           1,
-		PageSize:       200, // 上限由 repo 控制；日常域名量足够，超出时改用全量接口
-	})
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "message": err.Error()})
-		return
 	}
-	rows := [][]string{{
-		"域名", "类型", "厂商", "注册商", "状态", "注册时间", "到期时间", "标签", "备注", "最近同步",
-	}}
-	for _, d := range list {
-		kind := "域名"
-		if d.Kind == "zone" {
-			kind = "托管Zone"
-		}
-		rows = append(rows, []string{
-			d.Name, kind, d.Provider, d.Registrar, d.Status,
-			fmtTimePtr(d.RegisteredAt), fmtTimePtr(d.ExpireAt),
-			d.Tags, d.Remark, d.LastSyncedAt.Format("2006-01-02 15:04"),
+
+	var rows [][]string
+	if merge {
+		all, err := h.domains.ListAll(repo.DomainFilter{
+			Keyword: filter.Keyword, Provider: filter.Provider,
+			CloudAccountID: filter.CloudAccountID, Tag: filter.Tag,
+			ExpiringDays: filter.ExpiringDays,
 		})
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "message": err.Error()})
+			return
+		}
+		merged := mergeDomains(all, filter.Kind)
+		rows = [][]string{{
+			"域名", "类型", "厂商", "注册商", "状态", "注册时间", "到期时间", "标签", "备注", "最近同步",
+		}}
+		for _, d := range merged {
+			rows = append(rows, []string{
+				d.Name, kindLabelsJoined(d.Kinds), strings.Join(d.Providers, "+"),
+				d.Registrar, d.Status,
+				fmtTimePtr(d.RegisteredAt), fmtTimePtr(d.ExpireAt),
+				d.Tags, d.Remark, d.LastSyncedAt.Format("2006-01-02 15:04"),
+			})
+		}
+	} else {
+		list, _, err := h.domains.List(filter)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "message": err.Error()})
+			return
+		}
+		rows = [][]string{{
+			"域名", "类型", "厂商", "注册商", "状态", "注册时间", "到期时间", "标签", "备注", "最近同步",
+		}}
+		for _, d := range list {
+			kind := "域名"
+			if d.Kind == "zone" {
+				kind = "托管Zone"
+			}
+			rows = append(rows, []string{
+				d.Name, kind, d.Provider, d.Registrar, d.Status,
+				fmtTimePtr(d.RegisteredAt), fmtTimePtr(d.ExpireAt),
+				d.Tags, d.Remark, d.LastSyncedAt.Format("2006-01-02 15:04"),
+			})
+		}
 	}
 	writeCSV(c, fmt.Sprintf("domhub-域名清单-%s.csv", time.Now().Format("20060102")), rows)
+}
+
+// kindLabelsJoined 类型集合 → 展示文本（"注册域名+托管Zone"）。
+func kindLabelsJoined(kinds []string) string {
+	parts := make([]string, 0, len(kinds))
+	for _, k := range kinds {
+		if k == "domain" {
+			parts = append(parts, "注册域名")
+		} else {
+			parts = append(parts, "托管Zone")
+		}
+	}
+	return strings.Join(parts, "+")
 }
 
 // Records GET /api/v1/dns/records/export?account_id=1&zone=example.com
