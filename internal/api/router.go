@@ -205,6 +205,7 @@ func NewRouter(db *gorm.DB, cfg *config.Config, staticFS fs.FS, scheduleApplier 
 		// SSH 主机管理（证书机器部署）
 		protected.GET("/machines", machineH.List)
 		protected.POST("/machines", writeAccess, machineH.Save)
+		protected.POST("/machines/test-connection", writeAccess, machineH.TestConn)
 		protected.PUT("/machines/:id", writeAccess, machineH.Save)
 		protected.DELETE("/machines/:id", writeAccess, machineH.Delete)
 		protected.POST("/machines/:id/test", writeAccess, machineH.Test)

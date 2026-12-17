@@ -28,13 +28,14 @@ func (h *MachineHandler) List(c *gin.Context) {
 }
 
 type machineReq struct {
-	ID       uint           `json:"id"`
-	Name     string         `json:"name"`
-	Host     string         `json:"host"`
-	Port     int            `json:"port"`
-	User     string         `json:"user"`
-	AuthType string         `json:"auth_type"`
-	Secret   map[string]any `json:"secret"` // password / private_key（编辑留空沿用旧值）
+	ID        uint           `json:"id"`
+	Name      string         `json:"name"`
+	Host      string         `json:"host"`
+	Port      int            `json:"port"`
+	User      string         `json:"user"`
+	AuthType  string         `json:"auth_type"`
+	Secret    map[string]any `json:"secret"`     // password / private_key（编辑留空沿用旧值）
+	HostKeyFP string         `json:"host_key_fp"` // 测试通过返回的指纹（保存时固化）
 }
 
 // Save POST /machines（创建）；PUT /machines/:id（更新）
@@ -50,6 +51,7 @@ func (h *MachineHandler) Save(c *gin.Context) {
 	m, err := h.svc.Save(service.MachineInput{
 		ID: req.ID, Name: req.Name, Host: req.Host, Port: req.Port,
 		User: req.User, AuthType: req.AuthType, Secret: req.Secret,
+		HostKeyFP: req.HostKeyFP,
 	})
 	if err != nil {
 		c.JSON(400, gin.H{"code": 400, "message": err.Error()})
@@ -72,7 +74,7 @@ func (h *MachineHandler) Delete(c *gin.Context) {
 	c.JSON(200, gin.H{"code": 0, "message": "已删除"})
 }
 
-// Test POST /machines/:id/test
+// Test POST /machines/:id/test —— 按库内配置测试已有主机
 func (h *MachineHandler) Test(c *gin.Context) {
 	id := reqID(c)
 	if id == 0 {
@@ -84,6 +86,24 @@ func (h *MachineHandler) Test(c *gin.Context) {
 		return
 	}
 	c.JSON(200, gin.H{"code": 0, "message": "连接成功"})
+}
+
+// TestConn POST /machines/test-connection —— 表单直连测试（不落库）
+func (h *MachineHandler) TestConn(c *gin.Context) {
+	var req machineReq
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(400, gin.H{"code": 400, "message": "参数错误"})
+		return
+	}
+	fp, err := h.svc.TestConnection(service.MachineInput{
+		ID: req.ID, Host: req.Host, Port: req.Port, User: req.User,
+		AuthType: req.AuthType, Secret: req.Secret,
+	})
+	if err != nil {
+		c.JSON(400, gin.H{"code": 400, "message": err.Error()})
+		return
+	}
+	c.JSON(200, gin.H{"code": 0, "message": "连接成功", "data": gin.H{"fingerprint": fp}})
 }
 
 // Targets GET /machines/:id/targets —— 主机关联的部署目标

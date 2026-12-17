@@ -107,6 +107,7 @@ type MachineInput struct {
 	User     string
 	AuthType string
 	Secret   map[string]any // password / private_key（编辑留空沿用旧值）
+	HostKeyFP string        // 测试通过时返回的指纹（保存时一并固化，可选）
 }
 
 // Save 创建/更新主机。
@@ -151,6 +152,10 @@ func (s *MachineService) Save(in MachineInput) (*model.Machine, error) {
 		m.SecretEnc = enc
 	} else if m.SecretEnc == "" {
 		return nil, fmt.Errorf("登录凭证未配置（密码或私钥至少填一项）")
+	}
+	// 测试通过时带回来的指纹：首次固化（新主机）或地址变更后重新固化
+	if in.HostKeyFP != "" {
+		m.HostKeyFP = in.HostKeyFP
 	}
 
 	if m.ID > 0 {
@@ -220,6 +225,80 @@ func (s *MachineService) probe(m *model.Machine) string {
 		m.HostKeyFP = fp
 	}
 	return ""
+}
+
+// TestConnection 表单直连测试（不落库）：用传入的连接信息拨号 SSH。
+//   - ID>0 且凭证留空 → 使用库内已存凭证
+//   - ID>0 且地址/端口/用户未变 → 用已固化指纹做 MITM 校验，成功后回写状态与指纹
+//   - 新主机或地址变更 → 纯探活，返回本次指纹（由调用方保存时固化）
+func (s *MachineService) TestConnection(in MachineInput) (string, error) {
+	if in.Host == "" || in.User == "" {
+		return "", fmt.Errorf("主机地址/登录用户均为必填")
+	}
+	if in.Port <= 0 {
+		in.Port = 22
+	}
+
+	var sec sshSecret
+	storedFP, persist := "", false
+	if in.ID > 0 {
+		m, err := s.machines.FindByID(in.ID)
+		if err != nil {
+			return "", fmt.Errorf("主机不存在")
+		}
+		addrUnchanged := in.Host == m.Host && in.Port == m.Port && in.User == m.User
+		if addrUnchanged {
+			storedFP, persist = m.HostKeyFP, true
+		}
+		if len(in.Secret) == 0 {
+			existing, err := s.machineSecret(m)
+			if err != nil {
+				return "", err
+			}
+			sec = *existing
+		}
+	}
+	if len(in.Secret) > 0 {
+		if err := remap(in.Secret, &sec); err != nil {
+			return "", fmt.Errorf("凭证格式错误")
+		}
+	}
+
+	auths, err := sshAuthMethods(sec)
+	if err != nil {
+		return "", err
+	}
+	client, fp, err := sshDialWithFingerprint(in.Host, in.Port, in.User, auths, storedFP)
+	if err != nil {
+		// 已有主机：把失败也记到状态上（便于列表诊断）
+		if persist {
+			s.touchStatus(in.ID, model.MachineFailed, fmt.Sprintf("SSH 连接失败: %v", err))
+		}
+		return "", fmt.Errorf("SSH 连接失败: %w", err)
+	}
+	defer client.Close()
+
+	if persist {
+		s.touchStatus(in.ID, model.MachineOK, "连接成功")
+		if storedFP == "" && fp != "" {
+			if m, e := s.machines.FindByID(in.ID); e == nil {
+				m.HostKeyFP = fp
+				_ = s.machines.Update(m)
+			}
+		}
+	}
+	return fp, nil
+}
+
+// touchStatus 更新主机测试状态（不覆盖指纹）。
+func (s *MachineService) touchStatus(id uint, status, msg string) {
+	m, err := s.machines.FindByID(id)
+	if err != nil {
+		return
+	}
+	now := time.Now()
+	m.Status, m.LastMessage, m.LastTestedAt = status, msg, &now
+	_ = s.machines.Update(m)
 }
 
 // machineSecret 解密主机凭证。
