@@ -135,6 +135,11 @@ body,
   --el-table-row-hover-bg-color: #f8f8fa;
   --el-table-border-color: var(--el-border-color-lighter);
 }
+html.dark .el-table {
+  /* 深色模式行悬浮色与画布同系（原 EP 暗色默认过亮） */
+  --el-table-row-hover-bg-color: var(--dh-hover);
+  --el-table-tr-bg-color: var(--el-bg-color);
+}
 .el-table th.el-table__cell {
   font-weight: 500;
   font-size: 12px;
