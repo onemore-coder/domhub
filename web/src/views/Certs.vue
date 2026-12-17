@@ -22,10 +22,24 @@
           <el-tag size="small" type="danger" effect="plain">异常 {{ certStats.errors }}</el-tag>
           <el-tag size="small" type="info" effect="plain">未检测 {{ certStats.unchecked }}</el-tag>
         </div>
-        <el-switch
-          v-model="certAttentionOnly" size="small"
-          active-text="仅看需关注" inactive-text="显示全部"
-        />
+        <div class="cert-filters">
+          <el-input
+            v-model="keyword" size="small" clearable placeholder="搜索主机 / 域名"
+            style="width: 200px" :prefix-icon="Search"
+          />
+          <el-select v-model="statusFilter" size="small" style="width: 120px">
+            <el-option label="全部状态" value="" />
+            <el-option label="健康" value="healthy" />
+            <el-option label="临期(≤30天)" value="expiring" />
+            <el-option label="异常" value="error" />
+            <el-option label="未检测" value="unchecked" />
+            <el-option label="已排除" value="excluded" />
+          </el-select>
+          <el-switch
+            v-model="certAttentionOnly" size="small"
+            active-text="仅看需关注" inactive-text="显示全部"
+          />
+        </div>
       </div>
       <div class="cert-summary">监控对象为各主域及其解析记录（A/AAAA/CNAME）中的子域名，镜像每日校准、证书每天 08:00 自动检查</div>
       <el-empty
@@ -36,9 +50,8 @@
         v-else-if="!displayCerts.length" description="没有需要关注的证书，全部健康"
         :image-size="60"
       />
-      <el-table v-else v-loading="certChecking" :data="displayCerts" stripe size="small">
-        <el-table-column prop="host" label="主机" min-width="200" />
-        <el-table-column label="来源" width="80">
+      <el-table v-else v-loading="certChecking" :data="pagedCerts" stripe size="small">
+        <el-table-column prop="host" label="主机" min-width="200" />        <el-table-column label="来源" width="80">
           <template #default="{ row }">
             <el-tag size="small" :type="row.source === 'manual' ? 'warning' : 'info'" effect="plain">
               {{ row.source === 'manual' ? '手动' : '自动' }}
@@ -77,13 +90,21 @@
           </template>
         </el-table-column>
       </el-table>
+      <div class="pager">
+        <el-pagination
+          v-model:current-page="certPage.page" v-model:page-size="certPage.size"
+          :page-sizes="[20, 50, 100]" :total="filteredCerts.length"
+          layout="total, sizes, prev, pager, next" background small
+        />
+      </div>
     </el-card>
   </div>
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { Search } from '@element-plus/icons-vue'
 import { listCerts, runCertCheck, checkCertByID, addCertHost, deleteCert, setCertExcluded } from '../api/domhub'
 
 const loading = ref(false)
@@ -112,6 +133,36 @@ const displayCerts = computed(() => {
   const active = certs.value.filter((c) => !c.excluded)
   if (!certAttentionOnly.value) return active
   return active.filter((c) => (c.ok && c.days_left <= 30) || (!c.ok && hadCert(c)))
+})
+
+// 条件搜索 + 状态筛选 + 客户端分页
+const keyword = ref('')
+const statusFilter = ref('')
+const certPage = ref({ page: 1, size: 20 })
+
+const certCategory = (c) => {
+  if (c.excluded) return 'excluded'
+  if (!c.ok) return hadCert(c) ? 'error' : 'unchecked'
+  return c.days_left <= 30 ? 'expiring' : 'healthy'
+}
+
+const filteredCerts = computed(() => {
+  const kw = keyword.value.trim().toLowerCase()
+  let base = certs.value
+  if (statusFilter.value === 'excluded') {
+    base = base.filter((c) => c.excluded)
+  } else {
+    base = displayCerts.value
+    if (statusFilter.value) base = base.filter((c) => certCategory(c) === statusFilter.value)
+  }
+  if (kw) base = base.filter((c) => c.host.toLowerCase().includes(kw))
+  return base
+})
+const pagedCerts = computed(() =>
+  filteredCerts.value.slice((certPage.value.page - 1) * certPage.value.size, certPage.value.page * certPage.value.size),
+)
+watch([keyword, statusFilter, certAttentionOnly], () => {
+  certPage.value.page = 1
 })
 
 const certTagType = (days) => (days <= 7 ? 'danger' : days <= 30 ? 'warning' : 'success')
@@ -230,6 +281,16 @@ onMounted(load)
   align-items: center;
   justify-content: space-between;
   margin-bottom: 8px;
+}
+.cert-filters {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.pager {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 12px;
 }
 .cert-stats {
   display: flex;
