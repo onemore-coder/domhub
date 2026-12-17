@@ -1,87 +1,104 @@
 <template>
   <div>
     <el-card shadow="never" class="section">
-      <template #header>
-        <div class="section-header">
-          <span>告警渠道</span>
-          <el-button size="small" type="primary" @click="openChannelDialog()">新增渠道</el-button>
-        </div>
-      </template>
-      <el-table v-loading="loading" :data="channels" stripe size="small">
-        <el-table-column prop="id" label="ID" width="60" />
-        <el-table-column prop="name" label="名称" min-width="140" />
-        <el-table-column label="类型" width="110">
-          <template #default="{ row }">
-            <el-tag size="small">{{ channelLabels[row.type] || row.type }}</el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column label="启用" width="80">
-          <template #default="{ row }">
-            <el-tag size="small" :type="row.enabled ? 'success' : 'info'">{{ row.enabled ? '是' : '否' }}</el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column label="操作" width="200">
-          <template #default="{ row }">
-            <el-button size="small" :loading="testingId === row.id" @click="doTestChannel(row)">测试</el-button>
-            <el-button size="small" @click="openChannelDialog(row)">编辑</el-button>
-            <el-button size="small" type="danger" plain @click="doDeleteChannel(row)">删除</el-button>
-          </template>
-        </el-table-column>
-      </el-table>
-    </el-card>
+      <el-tabs v-model="activeTab">
+        <!-- 渠道 -->
+        <el-tab-pane label="告警渠道" name="channels">
+          <div class="tab-toolbar">
+            <el-button size="small" type="primary" @click="openChannelDialog()">新增渠道</el-button>
+          </div>
+          <el-table v-loading="loading" :data="pagedChannels" stripe size="small">
+            <el-table-column prop="id" label="ID" width="60" />
+            <el-table-column prop="name" label="名称" min-width="140" />
+            <el-table-column label="类型" width="110">
+              <template #default="{ row }">
+                <el-tag size="small">{{ channelLabels[row.type] || row.type }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="启用" width="80">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.enabled ? 'success' : 'info'">{{ row.enabled ? '是' : '否' }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="200">
+              <template #default="{ row }">
+                <el-button size="small" :loading="testingId === row.id" @click="doTestChannel(row)">测试</el-button>
+                <el-button size="small" @click="openChannelDialog(row)">编辑</el-button>
+                <el-button size="small" type="danger" plain @click="doDeleteChannel(row)">删除</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+          <div class="pager">
+            <el-pagination
+              v-model:current-page="chPage.page" :page-size="chPage.size"
+              :total="channels.length" layout="total, prev, pager, next" background small
+            />
+          </div>
+        </el-tab-pane>
 
-    <el-card shadow="never" class="section">
-      <template #header>
-        <div class="section-header">
-          <span>告警规则</span>
-          <div>
+        <!-- 规则 -->
+        <el-tab-pane label="告警规则" name="rules">
+          <div class="tab-toolbar">
             <el-button size="small" :loading="checking" @click="doRunCheck">立即检查</el-button>
             <el-button size="small" type="primary" @click="openRuleDialog()">新增规则</el-button>
           </div>
-        </div>
-      </template>
-      <el-table v-loading="loading" :data="rules" stripe size="small">
-        <el-table-column prop="id" label="ID" width="60" />
-        <el-table-column prop="name" label="名称" min-width="140" />
-        <el-table-column label="类型" width="120">
-          <template #default="{ row }">
-            <el-tag size="small" :type="row.kind === 'cert_expire' ? 'warning' : 'primary'" effect="plain">
-              {{ kindLabels[row.kind] || row.kind }}
-            </el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column prop="offsets" label="提前天数" width="160" />
-        <el-table-column label="通知渠道" min-width="160">
-          <template #default="{ row }">
-            <el-tag v-for="cid in parseChannelIDs(row.channel_ids)" :key="cid" size="small" class="tag-item">
-              {{ channelName(cid) }}
-            </el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column label="启用" width="80">
-          <template #default="{ row }">
-            <el-switch :model-value="row.enabled" @change="(v) => toggleRule(row, v)" />
-          </template>
-        </el-table-column>
-        <el-table-column label="操作" width="140">
-          <template #default="{ row }">
-            <el-button size="small" @click="openRuleDialog(row)">编辑</el-button>
-            <el-button size="small" type="danger" plain @click="doDeleteRule(row)">删除</el-button>
-          </template>
-        </el-table-column>
-      </el-table>
-    </el-card>
+          <el-table v-loading="loading" :data="pagedRules" stripe size="small">
+            <el-table-column prop="id" label="ID" width="60" />
+            <el-table-column prop="name" label="名称" min-width="140" />
+            <el-table-column label="类型" width="120">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.kind === 'cert_expire' ? 'warning' : 'primary'" effect="plain">
+                  {{ kindLabels[row.kind] || row.kind }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="offsets" label="提前天数" width="160" />
+            <el-table-column label="通知渠道" min-width="160">
+              <template #default="{ row }">
+                <el-tag v-for="cid in parseChannelIDs(row.channel_ids)" :key="cid" size="small" class="tag-item">
+                  {{ channelName(cid) }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="启用" width="80">
+              <template #default="{ row }">
+                <el-switch :model-value="row.enabled" @change="(v) => toggleRule(row, v)" />
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="140">
+              <template #default="{ row }">
+                <el-button size="small" @click="openRuleDialog(row)">编辑</el-button>
+                <el-button size="small" type="danger" plain @click="doDeleteRule(row)">删除</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+          <div class="pager">
+            <el-pagination
+              v-model:current-page="ruPage.page" :page-size="ruPage.size"
+              :total="rules.length" layout="total, prev, pager, next" background small
+            />
+          </div>
+        </el-tab-pane>
 
-    <el-card shadow="never" class="section">
-      <template #header>
-        <div class="section-header"><span>最近告警记录</span></div>
-      </template>
-      <el-empty v-if="!logs.length" description="暂无告警记录" :image-size="60" />
-      <el-timeline v-else>
-        <el-timeline-item v-for="log in logs" :key="log.id" :timestamp="formatTime(log.sent_at)">
-          <b>{{ log.domain_name }}</b>（提前 {{ log.offset }} 天档）— {{ log.message }}
-        </el-timeline-item>
-      </el-timeline>
+        <!-- 记录 -->
+        <el-tab-pane label="告警记录" name="logs">
+          <el-empty v-if="!logs.length" description="暂无告警记录" :image-size="60" />
+          <template v-else>
+            <el-timeline>
+              <el-timeline-item v-for="log in pagedLogs" :key="log.id" :timestamp="formatTime(log.sent_at)">
+                <b>{{ log.domain_name }}</b>（提前 {{ log.offset }} 天档）— {{ log.message }}
+              </el-timeline-item>
+            </el-timeline>
+            <div class="pager">
+              <el-pagination
+                v-model:current-page="lgPage.page" v-model:page-size="lgPage.size"
+                :page-sizes="[10, 20, 50, 100]" :total="logs.length"
+                layout="total, sizes, prev, pager, next" background small
+              />
+            </div>
+          </template>
+        </el-tab-pane>
+      </el-tabs>
     </el-card>
 
     <!-- 渠道编辑 -->
@@ -206,6 +223,15 @@ const channels = ref([])
 const rules = ref([])
 const logs = ref([])
 
+// Tab 切换 + 各列表客户端分页（数据来自接口全量返回，翻页零延迟）
+const activeTab = ref('channels')
+const chPage = ref({ page: 1, size: 20 })
+const ruPage = ref({ page: 1, size: 20 })
+const lgPage = ref({ page: 1, size: 20 })
+const pagedChannels = computed(() => channels.value.slice((chPage.value.page - 1) * chPage.value.size, chPage.value.page * chPage.value.size))
+const pagedRules = computed(() => rules.value.slice((ruPage.value.page - 1) * ruPage.value.size, ruPage.value.page * ruPage.value.size))
+const pagedLogs = computed(() => logs.value.slice((lgPage.value.page - 1) * lgPage.value.size, lgPage.value.page * lgPage.value.size))
+
 const channelDialog = ref(false)
 const channelForm = ref({ id: 0, name: '', type: 'webhook', config: '', enabled: true })
 // 钉钉渠道专用字段：安全设置三选一（加签 / 自定义关键词 / IP 白名单）
@@ -245,7 +271,7 @@ async function load() {
   loading.value = true
   try {
     const [ch, ru, lg] = await Promise.all([
-      listChannels(), listRules(), listAlertLogs(30),
+      listChannels(), listRules(), listAlertLogs(200),
     ])
     channels.value = ch.data.items
     rules.value = ru.data.items
@@ -512,6 +538,17 @@ onMounted(load)
   display: flex;
   align-items: center;
   justify-content: space-between;
+}
+.tab-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.pager {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 12px;
 }
 .tag-item {
   margin-right: 4px;
