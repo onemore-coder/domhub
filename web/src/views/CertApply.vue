@@ -1,68 +1,17 @@
 <template>
   <div class="cert-apply-page">
-    <!-- 申请表单 -->
-    <el-card shadow="never" class="section">
-      <template #header>
-        <div class="section-header"><span>申请免费证书（ACME · DNS-01 验证）</span></div>
-      </template>
-      <el-alert
-        type="info" :closable="false" show-icon class="apply-alert"
-        title="验证方式为 DNS-01：DomHub 会自动在所选云账号的 DNS 中添加/清理 _acme-challenge TXT 记录，无需改服务器配置，支持泛域名。"
-      />
-      <el-form :model="form" label-width="110px" class="apply-form">
-        <el-form-item label="DNS 云账号" required>
-          <el-select v-model="form.dns_account_id" placeholder="选择管理该域名解析的云账号" style="width: 100%">
-            <el-option
-              v-for="a in accounts" :key="a.id" :value="a.id"
-              :label="`${a.name}（${providerLabel(a.provider)}）`"
-            />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="主域名" required>
-          <el-input v-model="form.primary" placeholder="如 example.com 或 *.example.com（泛域名）" />
-        </el-form-item>
-        <el-form-item label="附加域名">
-          <el-input v-model="form.extra" placeholder="可选，逗号或换行分隔，如 www.example.com,api.example.com" />
-        </el-form-item>
-        <el-form-item label="联系邮箱" required>
-          <el-input v-model="form.email" placeholder="用于 CA 账户注册与到期提醒" />
-        </el-form-item>
-        <el-form-item label="证书 CA" required>
-          <el-select v-model="form.ca" style="width: 100%">
-            <el-option v-for="ca in cas" :key="ca.key" :value="ca.key" :label="ca.name" />
-          </el-select>
-          <div v-if="form.ca === 'letsencrypt_staging'" class="form-hint">
-            测试环境证书浏览器不信任，仅用于打通流程；正式使用请选 Let's Encrypt
-          </div>
-          <div v-else-if="form.ca === 'zerossl'" class="form-hint">
-            ZeroSSL 要求 EAB 凭证：在其控制台「开发者」页生成 ACME External Account Binding 后填入下方
-          </div>
-        </el-form-item>
-        <el-form-item v-if="form.ca === 'zerossl'" label="EAB KID" required>
-          <el-input v-model="form.eab_kid" placeholder="ZeroSSL EAB Key ID" />
-        </el-form-item>
-        <el-form-item v-if="form.ca === 'zerossl'" label="EAB HMAC Key" required>
-          <el-input v-model="form.eab_key" type="password" show-password placeholder="ZeroSSL EAB HMAC key" />
-        </el-form-item>
-        <el-form-item label="自动续期">
-          <el-switch v-model="form.auto_renew" />
-          <span class="form-hint inline">到期前 30 天自动续期（每天 08:30 检查）</span>
-        </el-form-item>
-        <el-form-item>
-          <el-button type="primary" :loading="applying" @click="submitApply">提交申请</el-button>
-        </el-form-item>
-      </el-form>
-    </el-card>
-
-    <!-- 已签发 / 申请记录 -->
+    <!-- 申请记录 -->
     <el-card shadow="never" class="section">
       <template #header>
         <div class="section-header">
           <span>申请记录</span>
-          <el-button size="small" :icon="Refresh" @click="loadList">刷新</el-button>
+          <div class="toolbar">
+            <el-button size="small" :icon="Refresh" @click="loadList">刷新</el-button>
+            <el-button type="primary" size="small" @click="openApply">申请证书</el-button>
+          </div>
         </div>
       </template>
-      <el-empty v-if="!list.length" description="还没有申请记录，从上方表单发起第一张证书申请" :image-size="70" />
+      <el-empty v-if="!list.length" description="还没有申请记录，点击右上角「申请证书」发起第一张证书申请" :image-size="70" />
       <el-table v-else :data="list" stripe>
         <el-table-column label="主域名" min-width="180">
           <template #default="{ row }">
@@ -128,6 +77,58 @@
         </el-table-column>
       </el-table>
     </el-card>
+
+    <!-- 申请证书弹窗 -->
+    <el-dialog v-model="applyVisible" title="申请免费证书（ACME · DNS-01 验证）" width="600px">
+      <el-alert
+        type="info" :closable="false" show-icon class="apply-alert"
+        title="DomHub 会自动在所选云账号的 DNS 中添加/清理 _acme-challenge TXT 记录，无需改服务器配置，支持泛域名。"
+      />
+      <el-form :model="form" label-width="110px" class="apply-form">
+        <el-form-item label="DNS 云账号" required>
+          <el-select v-model="form.dns_account_id" placeholder="选择管理该域名解析的云账号" style="width: 100%">
+            <el-option
+              v-for="a in accounts" :key="a.id" :value="a.id"
+              :label="`${a.name}（${providerLabel(a.provider)}）`"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="主域名" required>
+          <el-input v-model="form.primary" placeholder="如 example.com 或 *.example.com（泛域名）" />
+        </el-form-item>
+        <el-form-item label="附加域名">
+          <el-input v-model="form.extra" placeholder="可选，逗号或换行分隔，如 www.example.com,api.example.com" />
+        </el-form-item>
+        <el-form-item label="联系邮箱" required>
+          <el-input v-model="form.email" placeholder="用于 CA 账户注册与到期提醒" />
+        </el-form-item>
+        <el-form-item label="证书 CA" required>
+          <el-select v-model="form.ca" style="width: 100%">
+            <el-option v-for="ca in cas" :key="ca.key" :value="ca.key" :label="ca.name" />
+          </el-select>
+          <div v-if="form.ca === 'letsencrypt_staging'" class="form-hint">
+            测试环境证书浏览器不信任，仅用于打通流程；正式使用请选 Let's Encrypt
+          </div>
+          <div v-else-if="form.ca === 'zerossl'" class="form-hint">
+            ZeroSSL 要求 EAB 凭证：在其控制台「开发者」页生成 ACME External Account Binding 后填入下方
+          </div>
+        </el-form-item>
+        <el-form-item v-if="form.ca === 'zerossl'" label="EAB KID" required>
+          <el-input v-model="form.eab_kid" placeholder="ZeroSSL EAB Key ID" />
+        </el-form-item>
+        <el-form-item v-if="form.ca === 'zerossl'" label="EAB HMAC Key" required>
+          <el-input v-model="form.eab_key" type="password" show-password placeholder="ZeroSSL EAB HMAC key" />
+        </el-form-item>
+        <el-form-item label="自动续期">
+          <el-switch v-model="form.auto_renew" />
+          <span class="form-hint inline">到期前 30 天自动续期（每天 08:30 检查）</span>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="applyVisible = false">取消</el-button>
+        <el-button type="primary" :loading="applying" @click="submitApply">提交申请</el-button>
+      </template>
+    </el-dialog>
 
     <!-- 申请进度 -->
     <el-dialog v-model="progressVisible" title="申请进度" width="640px">
@@ -324,6 +325,18 @@ async function loadList() {
   } catch { /* 拦截器已提示 */ }
 }
 
+// ---- 申请弹窗 ----
+const applyVisible = ref(false)
+
+function openApply() {
+  form.value = {
+    dns_account_id: accounts.value[0]?.id ?? null, primary: '', extra: '',
+    email: '', ca: 'letsencrypt', auto_renew: true,
+    eab_kid: '', eab_key: '',
+  }
+  applyVisible.value = true
+}
+
 async function submitApply() {
   const f = form.value
   if (!f.dns_account_id) return ElMessage.warning('请选择 DNS 云账号')
@@ -344,6 +357,7 @@ async function submitApply() {
       eab_key: f.eab_key.trim() || undefined,
     })
     ElMessage.success(res.message || '申请已提交')
+    applyVisible.value = false
     await loadList()
     showProgress(res.data)
   } catch { /* 拦截器已提示 */ } finally {
@@ -577,6 +591,11 @@ async function removeDeploy(row) {
 }
 .apply-form {
   max-width: 560px;
+}
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 .form-hint {
   font-size: 12px;
