@@ -19,7 +19,16 @@
           </template>
         </el-table-column>
         <el-table-column label="SAN 数" width="70" align="center">
-          <template #default="{ row }">{{ row.sans.split(',').length }}</template>
+          <template #default="{ row }">
+            <el-popover placement="top" :width="280" trigger="hover">
+              <template #reference>
+                <span class="san-count">{{ row.sans.split(',').length }}</span>
+              </template>
+              <div class="san-list">
+                <div v-for="s in sanList(row)" :key="s" class="san-item">{{ s }}</div>
+              </div>
+            </el-popover>
+          </template>
         </el-table-column>
         <el-table-column label="CA" width="160" show-overflow-tooltip>
           <template #default="{ row }">{{ row.ca_name }}</template>
@@ -299,6 +308,7 @@ const statusLabel = (s) => ({ pending: '排队中', renewing: '执行中', issue
 const statusTag = (s) => ({ pending: 'info', renewing: 'warning', issued: 'success', failed: 'danger' }[s] || 'info')
 
 const daysLeft = (row) => Math.floor((new Date(row.not_after).getTime() - Date.now()) / 86400000)
+const sanList = (row) => (row.sans || '').split(',').map((s) => s.trim()).filter(Boolean)
 const daysTag = (row) => {
   const d = daysLeft(row)
   return d <= 7 ? 'danger' : d <= 30 ? 'warning' : 'success'
@@ -654,6 +664,22 @@ async function removeDeploy(row) {
 }
 .dl-dropdown {
   margin: 0 10px;
+  vertical-align: middle;
+  display: inline-flex;
+}
+.san-count {
+  cursor: pointer;
+  border-bottom: 1px dashed var(--el-border-color);
+}
+.san-list {
+  max-height: 200px;
+  overflow-y: auto;
+}
+.san-item {
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.9;
+  color: var(--el-text-color-regular);
 }
 .deploy-toolbar {
   display: flex;
