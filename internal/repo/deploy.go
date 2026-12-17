@@ -38,6 +38,16 @@ func (r *CertDeployRepo) ListByMachine(machineID uint) ([]model.CertDeploy, erro
 	return out, err
 }
 
+// ListAll 最近的部署目标（MCP list_cert_deploys 用，limit<=0 默认 100）。
+func (r *CertDeployRepo) ListAll(limit int) ([]model.CertDeploy, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	var out []model.CertDeploy
+	err := r.db.Order("id desc").Limit(limit).Find(&out).Error
+	return out, err
+}
+
 // ---- 部署历史 ----
 
 // DeployLogRepo 部署历史存储。

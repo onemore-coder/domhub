@@ -12,6 +12,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/onemore-coder/domhub/internal/model"
+	"github.com/onemore-coder/domhub/internal/pkg/cryptox"
 	"github.com/onemore-coder/domhub/internal/repo"
 	"github.com/onemore-coder/domhub/internal/service"
 )
@@ -33,6 +34,7 @@ func newTestEnv(t *testing.T) *testEnv {
 		&model.User{}, &model.CloudAccount{}, &model.Domain{}, &model.Zone{},
 		&model.DnsRecord{}, &model.CertStatus{}, &model.AlertLog{},
 		&model.ApiToken{}, &model.UserZone{},
+		&model.IssuedCert{}, &model.CertDeploy{}, &model.Machine{}, &model.DeployLog{}, &model.AuditLog{},
 	); err != nil {
 		t.Fatalf("迁移失败: %v", err)
 	}
@@ -72,6 +74,16 @@ func newTestEnv(t *testing.T) *testEnv {
 		DNS:     service.NewDNSService(repo.NewCloudAccountRepo(db), nil, repo.NewAuditRepo(db), repo.NewGrantRepo(db)),
 		Records: repo.NewDnsRecordRepo(db),
 	}
+	// 证书机器部署依赖（fail-fast 会校验非 nil）
+	machineRepo := repo.NewMachineRepo(db)
+	deployLogsRepo := repo.NewDeployLogRepo(db)
+	deps.Machines = machineRepo
+	deps.DeploySvc = service.NewCertDeployService(
+		repo.NewCertDeployRepo(db), repo.NewIssuedCertRepo(db), repo.NewCloudAccountRepo(db),
+		machineRepo, deployLogsRepo, repo.NewAuditRepo(db), newTestCipher(t), repo.NewAlertRepo(db))
+	deps.MachineSvc = service.NewMachineService(
+		machineRepo, repo.NewCertDeployRepo(db), repo.NewIssuedCertRepo(db),
+		deployLogsRepo, repo.NewAuditRepo(db), newTestCipher(t), deps.DeploySvc)
 	res, err := deps.Tokens.Create(service.CreateInput{UserID: u.ID, Username: u.Username, Name: "mcp-test"})
 	if err != nil {
 		t.Fatalf("签发 Token 失败: %v", err)
@@ -247,4 +259,14 @@ func TestToolsRoundTrip(t *testing.T) {
 	if am["total"].(int) != 1 || len(av) != 1 || av[0].Provider != "tencent" {
 		t.Fatalf("list_cloud_accounts 异常: %+v", accs)
 	}
+}
+
+// newTestCipher 测试用加密器（密钥 32 字节）。
+func newTestCipher(t *testing.T) *cryptox.Cipher {
+	t.Helper()
+	c, err := cryptox.New("0123456789abcdef0123456789abcdef")
+	if err != nil {
+		t.Fatalf("初始化加密器失败: %v", err)
+	}
+	return c
 }

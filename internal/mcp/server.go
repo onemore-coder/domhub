@@ -33,15 +33,19 @@ type Deps struct {
 	Alerts   *repo.AlertRepo
 	Zones    *service.ZoneService
 	Certs    *service.CertService
-	DNS      *service.DNSService    // 写工具：记录增删改（复用 Zone 授权与审计）
-	Records  *repo.DnsRecordRepo    // 写工具：镜像记录定位（record_id → 账号/Zone/厂商记录 ID）
+	DNS      *service.DNSService        // 写工具：记录增删改（复用 Zone 授权与审计）
+	Records  *repo.DnsRecordRepo        // 写工具：镜像记录定位（record_id → 账号/Zone/厂商记录 ID）
+	Machines *repo.MachineRepo          // 证书机器部署：SSH 主机元信息
+	DeploySvc *service.CertDeployService // 写工具：证书部署目标查询与触发
+	MachineSvc *service.MachineService   // 写工具：主机维度一键部署
 }
 
 // NewServer 构建注册全部工具的 MCP Server（导出以便测试直连）。
 func NewServer(d Deps) *mcp.Server {
 	// fail-fast：写工具依赖缺失时启动即报错，避免请求期空指针
-	if d.Tokens == nil || d.DNS == nil || d.Records == nil || d.Zones == nil {
-		panic("mcp.Deps 配置不完整：Tokens / DNS / Records / Zones 均不可为 nil")
+	if d.Tokens == nil || d.DNS == nil || d.Records == nil || d.Zones == nil ||
+		d.Machines == nil || d.DeploySvc == nil || d.MachineSvc == nil {
+		panic("mcp.Deps 配置不完整：Tokens / DNS / Records / Zones / Machines / DeploySvc / MachineSvc 均不可为 nil")
 	}
 	s := mcp.NewServer(&mcp.Implementation{Name: "domhub", Version: Version}, nil)
 	registerTools(s, d)
@@ -68,6 +72,11 @@ func registerTools(s *mcp.Server, d Deps) {
 	add(s, d, "create_dns_record", "创建 DNS 解析记录（写操作，readwrite Token）：指定 Zone + 主机记录/类型/值", d.createRecord)
 	add(s, d, "update_dns_record", "修改 DNS 解析记录（写操作，readwrite Token）：按镜像 record_id 定位，可改记录值/TTL/优先级/代理状态", d.updateRecord)
 	add(s, d, "delete_dns_record", "删除 DNS 解析记录（写操作，readwrite Token）：按镜像 record_id 定位，删除前应与用户确认", d.deleteRecord)
+	// 证书机器部署（Phase 3）
+	add(s, d, "list_machines", "查询 SSH 主机列表（证书部署目标用的主机资源；仅元信息，凭证脱敏）", d.listMachines)
+	add(s, d, "list_cert_deploys", "查询证书部署目标列表（含状态与引用的主机；可按证书 ID 过滤）", d.listCertDeploys)
+	add(s, d, "run_cert_deploy", "执行证书部署（写操作，readwrite Token）：按 deploy_id 触发单目标部署，先 list_cert_deploys 获取 ID", d.runCertDeploy)
+	add(s, d, "deploy_machine_all", "一键部署主机全部证书目标（写操作，readwrite Token）：按 machine_id 顺序执行全部关联目标", d.deployMachineAll)
 }
 
 // add 统一的注册包装：鉴权（dht_ Token → Actor）+ 错误包装，减少样板代码。
@@ -475,4 +484,73 @@ func (d Deps) deleteRecord(_ context.Context, op service.Actor, in deleteRecordI
 	return ginH{"success": true, "deleted": ginH{
 		"id": rec.ID, "zone": rec.ZoneName, "name": rec.Name, "type": rec.Type, "value": rec.Value,
 	}}, nil
+}
+
+// ---- 证书机器部署工具（Phase 3）----
+
+// listMachines 只读：SSH 主机元信息（凭证脱敏，SecretEnc 带 json:"-" 不出参）。
+func (d Deps) listMachines(_ context.Context, _ service.Actor, _ struct{}) (any, error) {
+	return d.Machines.List()
+}
+
+type listCertDeploysIn struct {
+	CertID uint `json:"cert_id,omitempty" jsonschema:"证书 ID（先调 list_certs 获取）；留空返回最近的部署目标"`
+}
+
+// listCertDeploys 只读：部署目标列表（含状态、引用主机名、最近结果）。
+func (d Deps) listCertDeploys(_ context.Context, _ service.Actor, in listCertDeploysIn) (any, error) {
+	if in.CertID > 0 {
+		return d.DeploySvc.List(in.CertID)
+	}
+	return d.DeploySvc.ListAll(100)
+}
+
+type runCertDeployIn struct {
+	DeployID uint `json:"deploy_id" jsonschema:"部署目标 ID（先调 list_cert_deploys 获取）"`
+}
+
+// runCertDeploy 写操作：触发单个部署目标执行并同步返回结果。
+func (d Deps) runCertDeploy(_ context.Context, op service.Actor, in runCertDeployIn) (any, error) {
+	if err := requireWrite(op); err != nil {
+		return nil, err
+	}
+	if in.DeployID == 0 {
+		return nil, fmt.Errorf("deploy_id 为必填参数（先调 list_cert_deploys 获取）")
+	}
+	if err := d.DeploySvc.Run(in.DeployID, op); err != nil {
+		return nil, err
+	}
+	t, err := d.DeploySvc.Get(in.DeployID)
+	if err != nil {
+		return nil, err
+	}
+	return ginH{"success": t.Status == model.DeploySuccess, "status": t.Status,
+		"message": t.LastMessage, "deploy_id": t.ID, "name": t.Name,
+		"cert_id": t.CertID, "machine_name": t.MachineName}, nil
+}
+
+type deployMachineAllIn struct {
+	MachineID uint `json:"machine_id" jsonschema:"主机 ID（先调 list_machines 获取）"`
+}
+
+// deployMachineAll 写操作：主机维度一键部署全部关联目标（顺序执行）。
+func (d Deps) deployMachineAll(_ context.Context, op service.Actor, in deployMachineAllIn) (any, error) {
+	if err := requireWrite(op); err != nil {
+		return nil, err
+	}
+	if in.MachineID == 0 {
+		return nil, fmt.Errorf("machine_id 为必填参数（先调 list_machines 获取）")
+	}
+	results, err := d.MachineSvc.DeployAll(in.MachineID, op)
+	if err != nil {
+		return nil, err
+	}
+	ok := 0
+	for _, r := range results {
+		if r.OK {
+			ok++
+		}
+	}
+	return ginH{"success": ok == len(results),
+		"summary": fmt.Sprintf("%d/%d 成功", ok, len(results)), "results": results}, nil
 }

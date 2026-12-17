@@ -40,7 +40,7 @@
 
 > Claude Desktop / Cursor 填在 MCP 服务器配置里；不支持 `headers` 字段的客户端可用 `X-Api-Key` 头或网关注入。
 
-**内置工具**（11 个 = 8 只读 + 3 写操作）：
+**内置工具**（15 个 = 10 只读 + 5 写操作）：
 
 | 工具 | 说明 |
 |---|---|
@@ -52,9 +52,13 @@
 | `list_certs` | SSL 证书监控状态（含剩余天数） |
 | `list_cloud_accounts` | 云账号元信息（密钥脱敏） |
 | `list_alert_logs` | 最近告警发送记录 |
+| `list_machines` | SSH 主机列表（证书部署目标资源，凭证脱敏） |
+| `list_cert_deploys` | 证书部署目标列表（含状态与引用主机，可按证书过滤） |
 | `create_dns_record` 🔒 | 创建解析记录（需 readwrite Token） |
 | `update_dns_record` 🔒 | 修改解析记录值 / TTL / 优先级 / 代理状态（需 readwrite Token） |
 | `delete_dns_record` 🔒 | 删除解析记录（需 readwrite Token，删除前应与用户确认） |
+| `run_cert_deploy` 🔒 | 触发证书部署到单个目标（需 readwrite Token，结果同步返回） |
+| `deploy_machine_all` 🔒 | 一键部署某主机的全部证书目标（需 readwrite Token） |
 
 **权限模型**：Token 分**只读（readonly，默认）**与**读写（readwrite）**两档——只读 Token 调用写工具会被拒绝，REST API 的写请求同样拦截；写操作复用 Zone 级数据授权（非 admin 的 Token 只能操作被授权的 Zone），并全部落入审计日志。
 

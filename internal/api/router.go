@@ -308,6 +308,9 @@ func NewRouter(db *gorm.DB, cfg *config.Config, staticFS fs.FS, scheduleApplier 
 		Certs:    certSvc,
 		DNS:      dnsSvc,
 		Records:  dnsRecordRepo,
+		Machines:  machineRepo,
+		DeploySvc:  deploySvc,
+		MachineSvc: machineSvc,
 	})))
 
 	// 健康检查（免鉴权）：探活 + DB 连通性；DB 不可用时返回 503

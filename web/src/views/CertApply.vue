@@ -245,7 +245,10 @@
               <el-input v-model="deployForm.config.key_path" placeholder="/etc/nginx/ssl/example.com.key" />
             </el-form-item>
             <el-form-item label="reload 命令">
-              <el-input v-model="deployForm.config.reload_cmd" placeholder="nginx -s reload（留空则只写文件）" />
+              <el-select v-model="deployForm.config.reload_cmd" filterable allow-create default-first-option
+                style="width: 100%" placeholder="选择预设或输入自定义命令（留空则只写文件）">
+                <el-option v-for="p in reloadPresets" :key="p.cmd" :value="p.cmd" :label="p.label" />
+              </el-select>
             </el-form-item>
             <template v-if="!deployForm.machine_id && deployForm.id">
               <el-form-item label="登录密码">
@@ -469,6 +472,16 @@ const cdnAccounts = computed(() =>
 const deployTypeLabel = (t) => ({
   aliyun_cdn: '阿里云 CDN', tencent_cdn: '腾讯云 CDN', ssh_host: 'SSH 主机',
 }[t] || t)
+
+// reload 命令预设（可选可自定义）
+const reloadPresets = [
+  { label: 'Nginx：nginx -s reload', cmd: 'nginx -s reload' },
+  { label: 'Nginx（Docker）：docker exec nginx nginx -s reload', cmd: 'docker exec nginx nginx -s reload' },
+  { label: 'OpenResty：openresty -s reload', cmd: 'openresty -s reload' },
+  { label: 'Apache：systemctl reload apache2', cmd: 'systemctl reload apache2' },
+  { label: 'Caddy：systemctl reload caddy', cmd: 'systemctl reload caddy' },
+  { label: 'HAProxy：systemctl reload haproxy', cmd: 'systemctl reload haproxy' },
+]
 
 const deployTarget = (row) => {
   try {

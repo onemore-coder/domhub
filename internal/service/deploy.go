@@ -103,6 +103,26 @@ func (s *CertDeployService) fillMachineNames(list []model.CertDeploy) {
 	}
 }
 
+// Get 查询单个部署目标（附主机名）。
+func (s *CertDeployService) Get(id uint) (*model.CertDeploy, error) {
+	d, err := s.deploys.FindByID(id)
+	if err != nil {
+		return nil, fmt.Errorf("部署目标不存在")
+	}
+	s.fillMachineNames([]model.CertDeploy{*d})
+	return d, nil
+}
+
+// ListAll 最近的部署目标（MCP 工具用，附主机名）。
+func (s *CertDeployService) ListAll(limit int) ([]model.CertDeploy, error) {
+	list, err := s.deploys.ListAll(limit)
+	if err != nil {
+		return nil, err
+	}
+	s.fillMachineNames(list)
+	return list, nil
+}
+
 // SaveTarget 创建/更新部署目标（id>0 为更新，certID 可由已有记录回填）。
 // SSH 类型：machineID > 0 为新式（引用主机资源），否则按旧式内联配置校验（兼容）。
 func (s *CertDeployService) SaveTarget(id, certID uint, typ, name string, accountID, machineID uint, config map[string]any, secret map[string]any) (*model.CertDeploy, error) {
